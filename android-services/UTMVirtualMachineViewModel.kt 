@@ -1,0 +1,83 @@
+package com.winlator842.utm.services
+
+import com.winlator842.utm.config.VMConfig
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+
+enum class VMState {
+    STOPPED,    // 未启动
+    STARTING,   // 正在启动
+    RUNNING,    // 运行中
+    PAUSED,     // 已暂停
+    SUSPENDED,  // 已挂起（保存状态）
+    ERROR       // 出错
+}
+
+class UTMVirtualMachineViewModel {
+
+    private val _config = MutableStateFlow(VMConfig())
+    val config: StateFlow<VMConfig> = _config
+
+    private val _state = MutableStateFlow(VMState.STOPPED)
+    val state: StateFlow<VMState> = _state
+
+    private var qemuProcess: Process? = null
+    private var logBuffer = StringBuilder()
+
+    fun updateConfig(name: String? = null, memoryMB: Int? = null, cpus: Int? = null) {
+        _config.value = _config.value.copy(
+            name = name ?: _config.value.name,
+            memoryMB = memoryMB ?: _config.value.memoryMB,
+            cpus = cpus ?: _config.value.cpus
+        )
+    }
+
+    suspend fun start() {
+        if (_state.value != VMState.STOPPED) return
+        _state.value = VMState.STARTING
+        try {
+            val argv = buildQEMUArgs()
+            qemuProcess = ProcessBuilder(argv).start()
+            _state.value = VMState.RUNNING
+        } catch (e: Exception) {
+            logBuffer.appendLine("Start failed: ${e.message}")
+            _state.value = VMState.ERROR
+        }
+    }
+
+    fun stop() {
+        qemuProcess?.destroy()
+        qemuProcess = null
+        _state.value = VMState.STOPPED
+    }
+
+    fun pause() {
+        if (_state.value != VMState.RUNNING) return
+        qemuProcess?.toRuntime()?.exec("kill -SIGSTOP ${qemuProcess?.pid()}")
+        _state.value = VMState.PAUSED
+    }
+
+    fun resume() {
+        if (_state.value != VMState.PAUSED) return
+        qemuProcess?.toRuntime()?.exec("kill -SIGCONT ${qemuProcess?.pid()}")
+        _state.value = VMState.RUNNING
+    }
+
+    private fun buildQEMUArgs(): List<String> {
+        val cfg = _config.value
+        val args = mutableListOf("/data/local/tmp/qemu-system-aarch64")
+        args += listOf("-machine", "virt")
+        args += listOf("-cpu", "max")
+        args += listOf("-m", "${cfg.memoryMB}")
+        args += listOf("-smp", "${cfg.cpus}")
+        for (drive in cfg.drives) {
+            if (drive.imagePath.isNotEmpty()) {
+                args += listOf("-drive", "if=virtio,file=${drive.imagePath},format=${drive.format.name.lowercase()}")
+            }
+        }
+        args += listOf("-display", "vnc")
+        return args
+    }
+
+    fun getLog(): String = logBuffer.toString()
+}
